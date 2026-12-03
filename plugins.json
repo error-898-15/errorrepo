@@ -150,7 +150,7 @@
     {
         "iconUrl": "https://www.google.com/s2/favicons?domain=www.blakiteanime.buzz&sz=%size%",
         "jarFileSize": 132181,
-        "fileHash": "sha256-e4654b07475ebd5af509e84a228e384a17d386908a3254613ce48fe02ebbf467",
+        "fileHash": "sha256-a4f011add0063b2814e988b0e270885e224b077252b8f23b9964b1f3902bd3e1",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/error-898-15/errorrepo",
         "fileSize": 33673,
@@ -164,7 +164,7 @@
             "AnimeMovie",
             "AsianDrama"
         ],
-        "version": 2,
+        "version": 3,
         "internalName": "BlakiteAnimeProvider",
         "jarUrl": "https://raw.githubusercontent.com/error-898-15/errorrepo/builds/BlakiteAnimeProvider.jar",
         "description": "Watch Hindi & English dubbed/subbed anime and dramas on Blakite Anime",
