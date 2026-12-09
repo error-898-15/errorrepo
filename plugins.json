@@ -198,6 +198,27 @@
         "jarHash": "sha256-a7307acf0e5c8d81cd2644d0f5a3fad5b84a6afde2cd4bb176cba22130e4f852"
     },
     {
+        "iconUrl": "https://raw.githubusercontent.com/error-898-15/errorrepo/main/assets/logo.png",
+        "fileHash": "sha256-eb76de85f2e1f9654fa1d2cc5fc976de0d8f3cc6d5e01f507faba610de2a2024",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/error-898-15/errorrepo",
+        "fileSize": 122863,
+        "status": 1,
+        "language": "en",
+        "authors": [
+            "error-898-15"
+        ],
+        "tvTypes": [
+            "Anime",
+            "Others"
+        ],
+        "version": 1,
+        "internalName": "MangaCloud",
+        "description": "Aniyomi manga repository support, built-in MangaDex, multi-source browsing and an advanced gesture manga reader.",
+        "url": "https://raw.githubusercontent.com/error-898-15/errorrepo/builds/MangaCloud.cs3",
+        "name": "MangaCloud"
+    },
+    {
         "iconUrl": "https://www.google.com/s2/favicons?domain=movienestbd.best&sz=%size%",
         "jarFileSize": 240345,
         "fileHash": "sha256-951f2959621967a9f4bca7c1945c5c68645600de1b2b3ff9e529f429129c8a69",
