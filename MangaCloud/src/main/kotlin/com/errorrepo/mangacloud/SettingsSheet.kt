@@ -33,14 +33,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Dark glassmorphic bottom-sheet settings UI modeled after the CloudStream reference screenshots,
- * featuring: Add Repo, Download Provider, Select Multiple, Reader & Gestures, and GitHub & Developer.
+ * Dark glassmorphic bottom-sheet settings UI featuring:
+ * Add Repo, Download Provider, Select Multiple, Reader & Gestures, and GitHub & Developer.
  */
 class SettingsSheet(
     private val hostContext: Context,
     private val appContext: Context,
     private val prefs: PrefsStore,
-    private val bridge: AniyomiBridge
+    private val bridge: AniyomiBridge,
+    private val onSaved: () -> Unit = {}
 ) {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var draftEnabledSources = prefs.getEnabledSourceKeys().toMutableSet()
@@ -202,7 +203,7 @@ class SettingsSheet(
                 emoji = "🐙",
                 title = "GitHub & Developer",
                 subtitle = "${MangaCloudConstants.DEVELOPER_NAME} • ${MangaCloudConstants.REPO_LABEL}",
-                trailingText = "v2",
+                trailingText = "v3",
                 trailingAccent = false
             ) { openGithubDeveloperModal() }
         )
@@ -332,6 +333,7 @@ class SettingsSheet(
                     prefs.saveReaderConfig(draftReaderConfig)
                     toast("MangaCloud settings saved")
                     mainDialog.dismiss()
+                    onSaved()
                 }
             }
 
@@ -759,8 +761,8 @@ class SettingsSheet(
             draftReaderConfig = draftReaderConfig.copy(mangadexLang = next)
         }
 
-        addCycleOption("Home Settings Shortcut", { if (draftReaderConfig.showHomeSettingsCard) "Shown on Home" else "Hidden on Home" }) {
-            draftReaderConfig = draftReaderConfig.copy(showHomeSettingsCard = !draftReaderConfig.showHomeSettingsCard)
+        addCycleOption("Include 18+ / NSFW", { if (draftReaderConfig.includeNsfw) "Enabled" else "Disabled" }) {
+            draftReaderConfig = draftReaderConfig.copy(includeNsfw = !draftReaderConfig.includeNsfw)
         }
 
         dlg.show()

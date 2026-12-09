@@ -12,8 +12,18 @@ class MangaDexClient(private val prefs: PrefsStore) {
     companion object {
         private const val API_BASE = "https://api.mangadex.org"
         private const val UPLOADS_BASE = "https://uploads.mangadex.org"
-        private const val MD_USER_AGENT =
+        const val MD_USER_AGENT =
             "MangaCloud/1.0 (https://github.com/error-898-15/errorrepo)"
+
+        // Overrides CloudStream's default browser User-Agent so uploads.mangadex.org
+        // serves cover images directly instead of redirecting to the bot challenge page.
+        val COVER_HEADERS: Map<String, String> = mapOf(
+            "User-Agent" to MD_USER_AGENT
+        )
+
+        private val UUID_REGEX = Regex(
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+        )
     }
 
     private suspend fun httpGetJson(url: String): JSONObject = withContext(Dispatchers.IO) {
@@ -95,7 +105,8 @@ class MangaDexClient(private val prefs: PrefsStore) {
                         url = "https://mangadex.org/title/$id",
                         posterUrl = poster,
                         sourceKey = MangaCloudConstants.SOURCE_KEY_MANGADEX,
-                        sourceName = "MangaDex"
+                        sourceName = "MangaDex",
+                        posterHeaders = COVER_HEADERS
                     )
                 )
             }
@@ -141,13 +152,14 @@ class MangaDexClient(private val prefs: PrefsStore) {
         val chapters = fetchAllChapters(mangaId)
         return MangaDetails(
             title = title,
-            url = mangaUrl,
+            url = "https://mangadex.org/title/$mangaId",
             posterUrl = posterUrl,
             description = description,
             author = author,
             status = status,
             genres = genres,
-            chapters = chapters
+            chapters = chapters,
+            posterHeaders = COVER_HEADERS
         )
     }
 
@@ -242,12 +254,13 @@ class MangaDexClient(private val prefs: PrefsStore) {
     }
 
     private fun extractMangaId(url: String): String {
-        val clean = url.substringBefore("?").trimEnd('/')
-        return if (clean.contains("/title/")) {
-            clean.substringAfter("/title/").substringBefore("/")
-        } else {
-            clean.substringAfterLast("/")
+        val clean = url.substringBefore("?").substringBefore("#").trimEnd('/')
+        if (clean.contains("/title/")) {
+            val fromTitle = clean.substringAfter("/title/").substringBefore("/")
+            if (fromTitle.isNotBlank()) return fromTitle
         }
+        UUID_REGEX.find(url)?.value?.let { return it }
+        return clean.substringAfterLast("/")
     }
 
     private fun extractLocalizedTitle(attrs: JSONObject): String {

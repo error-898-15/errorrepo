@@ -452,6 +452,7 @@ class AniyomiBridge(
 
     private fun extractSMangaList(mangasPage: Any, source: MangaSourceDescriptor): List<MangaItem> {
         val list = readProp(mangasPage, "getMangas") as? List<*> ?: return emptyList()
+        val headers = source.baseUrl.takeIf { it.isNotBlank() }?.let { defaultHeaders(it) }
         return list.mapNotNull { item ->
             item ?: return@mapNotNull null
             val title = readProp(item, "getTitle") as? String ?: return@mapNotNull null
@@ -462,7 +463,8 @@ class AniyomiBridge(
                 url = resolveUrl(source.baseUrl, url),
                 posterUrl = thumb?.let { resolveUrl(source.baseUrl, it) },
                 sourceKey = source.sourceKey,
-                sourceName = source.displayName
+                sourceName = source.displayName,
+                posterHeaders = headers
             )
         }
     }
@@ -530,6 +532,7 @@ class AniyomiBridge(
         doc: Document
     ): MangaDetails {
         val base = source.baseUrl.trimEnd('/')
+        val headers = base.takeIf { it.isNotBlank() }?.let { defaultHeaders(it) }
         val title = doc.selectFirst("div.post-title h1, h1.entry-title, h1")?.text()?.trim()
             ?: doc.title().substringBefore(" - ").trim()
         val poster = doc.selectFirst("div.summary_image img, div.thumb img, meta[property=og:image]")
@@ -564,7 +567,8 @@ class AniyomiBridge(
             author = null,
             status = null,
             genres = genres,
-            chapters = chapters
+            chapters = chapters,
+            posterHeaders = headers
         )
     }
 
@@ -617,6 +621,7 @@ class AniyomiBridge(
         source: MangaSourceDescriptor,
         base: String
     ): List<MangaItem> {
+        val headers = base.takeIf { it.isNotBlank() }?.let { defaultHeaders(it) }
         val cards = doc.select(
             "div.page-item-detail, div.c-tabs-item__content, div.bs div.bsx, div.utao div.uta, article.manga"
         )
@@ -631,7 +636,7 @@ class AniyomiBridge(
             val poster = img?.let {
                 it.attr("data-src").ifBlank { it.attr("data-lazy-src") }.ifBlank { it.attr("src") }
             }?.let { resolveUrl(base, it) }
-            MangaItem(title, href, poster, source.sourceKey, source.displayName)
+            MangaItem(title, href, poster, source.sourceKey, source.displayName, posterHeaders = headers)
         }.distinctBy { it.url }
     }
 

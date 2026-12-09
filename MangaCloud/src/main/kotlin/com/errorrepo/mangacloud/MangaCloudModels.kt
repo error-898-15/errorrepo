@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
-import java.net.URLEncoder
 
 object MangaCloudConstants {
     const val PLUGIN_NAME = "MangaCloud"
@@ -14,9 +13,6 @@ object MangaCloudConstants {
     const val REPO_LABEL = "errorrepo"
     const val SOURCE_KEY_MANGADEX = "builtin:mangadex"
     const val DEFAULT_MANGADEX_URL = "https://mangadex.org"
-    const val SETTINGS_TRIGGER_URL = "mangacloud://open-settings"
-    const val SETTINGS_CARD_POSTER =
-        "https://raw.githubusercontent.com/error-898-15/errorrepo/main/assets/logo.png"
 }
 
 enum class ReaderLayoutMode(val label: String, val key: String) {
@@ -184,7 +180,8 @@ data class MangaItem(
     val url: String,
     val posterUrl: String?,
     val sourceKey: String,
-    val sourceName: String
+    val sourceName: String,
+    val posterHeaders: Map<String, String>? = null
 )
 
 data class MangaChapter(
@@ -221,7 +218,8 @@ data class MangaDetails(
     val author: String?,
     val status: String?,
     val genres: List<String>,
-    val chapters: List<MangaChapter>
+    val chapters: List<MangaChapter>,
+    val posterHeaders: Map<String, String>? = null
 )
 
 data class MangaPageItem(
@@ -278,36 +276,60 @@ data class ReaderConfig(
     val includeNsfw: Boolean = false,
     val eyeCareWarmth: Boolean = false,
     val invertColors: Boolean = false,
-    val brightness: Float = -1f,
-    val showHomeSettingsCard: Boolean = true
+    val brightness: Float = -1f
 )
 
 object MangaUrlCodec {
-    private const val PREFIX = "mangacloud://item"
+    private const val LEGACY_PREFIX = "mangacloud://item"
 
+    /**
+     * Encodes sourceKey + targetUrl as a JSON object string.
+     * CloudStream's MainAPI.fixUrl() explicitly leaves JSON strings (`{"..."}`) untouched.
+     */
     fun encode(sourceKey: String, targetUrl: String): String {
-        val k = URLEncoder.encode(sourceKey, "UTF-8")
-        val u = URLEncoder.encode(targetUrl, "UTF-8")
-        return "$PREFIX?k=$k&u=$u"
+        return JSONObject().apply {
+            put("k", sourceKey)
+            put("u", targetUrl)
+        }.toString()
     }
 
     fun decode(encoded: String): Pair<String, String> {
-        if (!encoded.startsWith(PREFIX)) {
-            return MangaCloudConstants.SOURCE_KEY_MANGADEX to encoded
-        }
-        val query = encoded.substringAfter("?", "")
-        var key = MangaCloudConstants.SOURCE_KEY_MANGADEX
-        var url = encoded
-        query.split("&").forEach { part ->
-            val idx = part.indexOf('=')
-            if (idx > 0) {
-                val pName = part.substring(0, idx)
-                val pVal = URLDecoder.decode(part.substring(idx + 1), "UTF-8")
-                if (pName == "k") key = pVal
-                if (pName == "u") url = pVal
+        val trimmed = encoded.trim()
+
+        // 1. JSON format: {"k":"...","u":"..."} (also tolerates accidental prefix before '{')
+        val jsonStart = trimmed.indexOf('{')
+        if (jsonStart >= 0 && trimmed.endsWith("}")) {
+            val parsed = runCatching { JSONObject(trimmed.substring(jsonStart)) }.getOrNull()
+            if (parsed != null && parsed.has("u")) {
+                val key = parsed.optString("k").ifBlank { MangaCloudConstants.SOURCE_KEY_MANGADEX }
+                val url = parsed.optString("u").ifBlank { trimmed }
+                return key to url
             }
         }
-        return key to url
+
+        // 2. Legacy format: mangacloud://item?k=...&u=... (even if prefixed with https://mangadex.org/)
+        val legacyIdx = trimmed.indexOf(LEGACY_PREFIX)
+        if (legacyIdx >= 0) {
+            val legacyPart = trimmed.substring(legacyIdx)
+            val query = legacyPart.substringAfter("?", "")
+            var key = MangaCloudConstants.SOURCE_KEY_MANGADEX
+            var url = trimmed
+            query.split("&").forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    val pName = part.substring(0, idx)
+                    val pVal = runCatching {
+                        URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                    }.getOrDefault(part.substring(idx + 1))
+                    if (pName == "k") key = pVal
+                    if (pName == "u") url = pVal
+                }
+            }
+            return key to url
+        }
+
+        // 3. Raw URL fallback (e.g. https://mangadex.org/title/<uuid>)
+        return MangaCloudConstants.SOURCE_KEY_MANGADEX to trimmed
     }
 }
 
@@ -329,7 +351,6 @@ class PrefsStore(context: Context) {
         private const val KEY_WARMTH = "eye_care_warmth"
         private const val KEY_INVERT = "invert_colors"
         private const val KEY_BRIGHTNESS = "reader_brightness"
-        private const val KEY_HOME_SETTINGS = "show_home_settings_card"
         private const val KEY_REPO_CATALOG_CACHE = "repo_catalog_cache_"
     }
 
@@ -451,8 +472,7 @@ class PrefsStore(context: Context) {
         includeNsfw = prefs.getBoolean(KEY_NSFW, false),
         eyeCareWarmth = prefs.getBoolean(KEY_WARMTH, false),
         invertColors = prefs.getBoolean(KEY_INVERT, false),
-        brightness = prefs.getFloat(KEY_BRIGHTNESS, -1f),
-        showHomeSettingsCard = prefs.getBoolean(KEY_HOME_SETTINGS, true)
+        brightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
     )
 
     fun saveReaderConfig(cfg: ReaderConfig) {
@@ -467,7 +487,6 @@ class PrefsStore(context: Context) {
             .putBoolean(KEY_WARMTH, cfg.eyeCareWarmth)
             .putBoolean(KEY_INVERT, cfg.invertColors)
             .putFloat(KEY_BRIGHTNESS, cfg.brightness)
-            .putBoolean(KEY_HOME_SETTINGS, cfg.showHomeSettingsCard)
             .apply()
     }
 }
