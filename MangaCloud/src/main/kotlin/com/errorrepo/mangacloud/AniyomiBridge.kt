@@ -13,7 +13,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.File
 import java.io.FileOutputStream
@@ -39,7 +38,6 @@ class AniyomiBridge(
         File(context.codeCacheDir, "mangacloud_dex").apply { mkdirs() }
     }
 
-    // Cache of loaded DexClassLoader source instances keyed by sourceKey
     private val dexSourceCache = ConcurrentHashMap<String, Any>()
     private val dexLoadAttempted = ConcurrentHashMap<String, Boolean>()
 
@@ -109,7 +107,6 @@ class AniyomiBridge(
                         val obj = arr.getJSONObject(i)
                         val pkg = obj.optString("pkg")
                         val apk = obj.optString("apk")
-                        // Skip anime-only extensions if clearly marked animeextension
                         if (pkg.contains(".animeextension.")) continue
                         val sourcesArr = obj.optJSONArray("sources") ?: JSONArray()
                         val sources = buildList {
@@ -179,7 +176,6 @@ class AniyomiBridge(
                 tempFile.copyTo(apkFile, overwrite = true)
                 tempFile.delete()
             }
-            // Required on Android 14+ (API 34+) before DexClassLoader can load an APK/DEX file
             apkFile.setReadOnly()
 
             val extClass = inspectExtensionClassFromApk(apkFile, item.pkg)
@@ -197,7 +193,6 @@ class AniyomiBridge(
             val existing = prefs.getInstalledExtensions().filterNot { it.pkg == item.pkg }
             prefs.saveInstalledExtensions(existing + installed)
 
-            // Auto-enable newly installed sources in multi-source selector
             val enabled = prefs.getEnabledSourceKeys().toMutableSet()
             if (installed.sources.isNotEmpty()) {
                 installed.sources.forEach { src ->
@@ -208,7 +203,6 @@ class AniyomiBridge(
             }
             prefs.saveEnabledSourceKeys(enabled)
 
-            // Attempt DexClassLoader initialization
             dexLoadAttempted.remove(installed.pkg)
             ensureDexLoaded(installed)
             onProgress(100)
@@ -300,10 +294,6 @@ class AniyomiBridge(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Unified Source Execution (DexClassLoader -> Universal Scraper Fallback)
-    // -------------------------------------------------------------------------
-
     suspend fun getPopular(source: MangaSourceDescriptor, page: Int): List<MangaItem> =
         withContext(Dispatchers.IO) {
             tryDexCatalog(source, "popularMangaRequest", "popularMangaParse", page)?.let {
@@ -343,8 +333,6 @@ class AniyomiBridge(
             }
             universalPages(source, chapterUrl)
         }
-
-    // --- Reflection calls into DexClassLoader-loaded HttpSource / ParsedHttpSource ---
 
     private fun resolveDexSource(source: MangaSourceDescriptor): Any? {
         val pkg = source.sourceKey.removePrefix("aniyomi:").substringBefore(":")
@@ -406,7 +394,6 @@ class AniyomiBridge(
         val doc = app.get(fullUrl, headers = defaultHeaders(baseUrl)).document
         val mangaDetails = universalDetailsFromDoc(source, fullUrl, doc)
 
-        // Try Dex chapterListRequest/Parse using minimal SManga proxy if available
         val sMangaClass = srcObj.javaClass.classLoader?.loadClass("eu.kanade.tachiyomi.source.model.SManga")
         if (sMangaClass != null) {
             val createMethod = sMangaClass.methods.firstOrNull { it.name == "create" && it.parameterTypes.isEmpty() }
@@ -479,8 +466,6 @@ class AniyomiBridge(
             )
         }
     }
-
-    // --- Universal Smart Manga Theme / DOM Adapter Fallback ---
 
     private suspend fun universalBrowse(
         source: MangaSourceDescriptor,
@@ -588,7 +573,6 @@ class AniyomiBridge(
         val headers = defaultHeaders(base)
         val doc = app.get(chapterUrl, headers = headers).document
 
-        // Handle Themesia / MangaStream `ts_reader.run(...)` JSON payload if present
         val scriptData = doc.select("script").joinToString("\n") { it.data() }
         val tsMatch = Regex("""ts_reader\.run\((\{.*?\})\)""", RegexOption.DOT_MATCHES_ALL)
             .find(scriptData)?.groupValues?.getOrNull(1)
@@ -650,8 +634,6 @@ class AniyomiBridge(
             MangaItem(title, href, poster, source.sourceKey, source.displayName)
         }.distinctBy { it.url }
     }
-
-    // --- Helpers ---
 
     private fun normalizeRepoIndexUrl(input: String): String {
         val trimmed = input.trim()

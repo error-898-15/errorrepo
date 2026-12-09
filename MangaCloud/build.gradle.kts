@@ -1,5 +1,5 @@
 // Use an integer for version numbers
-version = 1
+version = 2
 
 cloudstream {
     description = "Aniyomi manga repository support, built-in MangaDex, multi-source browsing and an advanced gesture manga reader."

@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.net.URLDecoder
+import java.net.URLEncoder
 
 object MangaCloudConstants {
     const val PLUGIN_NAME = "MangaCloud"
@@ -14,6 +14,9 @@ object MangaCloudConstants {
     const val REPO_LABEL = "errorrepo"
     const val SOURCE_KEY_MANGADEX = "builtin:mangadex"
     const val DEFAULT_MANGADEX_URL = "https://mangadex.org"
+    const val SETTINGS_TRIGGER_URL = "mangacloud://open-settings"
+    const val SETTINGS_CARD_POSTER =
+        "https://raw.githubusercontent.com/error-898-15/errorrepo/main/assets/logo.png"
 }
 
 enum class ReaderLayoutMode(val label: String, val key: String) {
@@ -275,7 +278,8 @@ data class ReaderConfig(
     val includeNsfw: Boolean = false,
     val eyeCareWarmth: Boolean = false,
     val invertColors: Boolean = false,
-    val brightness: Float = -1f
+    val brightness: Float = -1f,
+    val showHomeSettingsCard: Boolean = true
 )
 
 object MangaUrlCodec {
@@ -325,6 +329,7 @@ class PrefsStore(context: Context) {
         private const val KEY_WARMTH = "eye_care_warmth"
         private const val KEY_INVERT = "invert_colors"
         private const val KEY_BRIGHTNESS = "reader_brightness"
+        private const val KEY_HOME_SETTINGS = "show_home_settings_card"
         private const val KEY_REPO_CATALOG_CACHE = "repo_catalog_cache_"
     }
 
@@ -446,7 +451,8 @@ class PrefsStore(context: Context) {
         includeNsfw = prefs.getBoolean(KEY_NSFW, false),
         eyeCareWarmth = prefs.getBoolean(KEY_WARMTH, false),
         invertColors = prefs.getBoolean(KEY_INVERT, false),
-        brightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
+        brightness = prefs.getFloat(KEY_BRIGHTNESS, -1f),
+        showHomeSettingsCard = prefs.getBoolean(KEY_HOME_SETTINGS, true)
     )
 
     fun saveReaderConfig(cfg: ReaderConfig) {
@@ -461,6 +467,7 @@ class PrefsStore(context: Context) {
             .putBoolean(KEY_WARMTH, cfg.eyeCareWarmth)
             .putBoolean(KEY_INVERT, cfg.invertColors)
             .putFloat(KEY_BRIGHTNESS, cfg.brightness)
+            .putBoolean(KEY_HOME_SETTINGS, cfg.showHomeSettingsCard)
             .apply()
     }
 }

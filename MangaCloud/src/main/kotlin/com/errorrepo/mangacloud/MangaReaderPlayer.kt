@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -33,7 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,7 +62,6 @@ object MangaReaderPlayer {
         var totalPages = initialPages.size.coerceAtLeast(1)
         var hudVisible = true
 
-        // Map proxy token -> original MangaPageItem so OkHttp fetches with source headers/Referer
         val proxyMap = ConcurrentHashMap<String, MangaPageItem>()
 
         val dialog = Dialog(hostContext, android.R.style.Theme_Black_NoTitleBar_Fullscreen).apply {
@@ -72,10 +69,8 @@ object MangaReaderPlayer {
             window?.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (config.brightness in 0.05f..1.0f) {
-                window?.let { w ->
-                    val lp = w.attributes
-                    lp.screenBrightness = config.brightness
-                    w.attributes = lp
+                window?.attributes = window?.attributes?.apply {
+                    screenBrightness = config.brightness
                 }
             }
         }
@@ -109,7 +104,6 @@ object MangaReaderPlayer {
             )
         }
 
-        // --- Top & Bottom HUD Bars ---
         val topHud = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -318,7 +312,6 @@ object MangaReaderPlayer {
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
 
-        // --- JS Bridge ---
         val bridgeObj = object {
             @JavascriptInterface
             fun onToggleHud() {
@@ -371,7 +364,6 @@ object MangaReaderPlayer {
         }
         webView.addJavascriptInterface(bridgeObj, "MCBridge")
 
-        // Intercept proxied image URLs and fetch via OkHttp with custom source headers
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -398,7 +390,6 @@ object MangaReaderPlayer {
             }
         }
 
-        // Volume key page turning
         dialog.setOnKeyListener { _, keyCode, event ->
             if (!config.volumeKeysEnabled) return@setOnKeyListener false
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -497,7 +488,6 @@ object MangaReaderPlayer {
             ctx.resources.displayMetrics
         ).toInt()
 
-    // Self-contained HTML5 + Touch Gesture Manga Reader Engine
     private const val READER_HTML = """
 <!DOCTYPE html>
 <html>
@@ -521,7 +511,6 @@ object MangaReaderPlayer {
   #canvas {
     width: 100%; height: 100%; transform-origin: 0 0;
   }
-  /* Webtoon mode */
   .mode-webtoon #canvas {
     overflow-y: auto; overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
@@ -530,7 +519,6 @@ object MangaReaderPlayer {
     padding: 56px 0 80px 0;
   }
   .mode-webtoon .page-wrap { width: 100%; display: flex; justify-content: center; margin: 0; }
-  /* Paged LTR / RTL / Spread */
   .mode-paged #canvas {
     display: flex; align-items: center; justify-content: center;
     width: 100%; height: 100%;
@@ -606,7 +594,6 @@ let hasNextCh = false;
 let currentPage = 1;
 let cfg = { layout: 'webtoon', fit: 'width', tapZone: 'standard', warmth: false, invert: false };
 
-// Transform state for Pinch-to-Zoom & Double-Tap Zoom
 let scale = 1, panX = 0, panY = 0;
 let lastTapTime = 0, tapTimer = null, longPressTimer = null;
 let startTouches = [], startScale = 1, startPanX = 0, startPanY = 0;
@@ -771,7 +758,6 @@ function reloadVisiblePage() {
   closeMenu();
 }
 
-// Track Webtoon scroll position -> page indicator
 canvas.addEventListener('scroll', () => {
   if (cfg.layout !== 'webtoon' || !pages.length) return;
   const wraps = canvas.querySelectorAll('.page-wrap');
@@ -789,7 +775,6 @@ canvas.addEventListener('scroll', () => {
   }
 }, { passive: true });
 
-// Custom Touch Gesture Engine (Tap Zones, Double-Tap Zoom, Pinch/Pan, Brightness Edge Swipe, Long-Press)
 function dist(t1, t2) {
   return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 }

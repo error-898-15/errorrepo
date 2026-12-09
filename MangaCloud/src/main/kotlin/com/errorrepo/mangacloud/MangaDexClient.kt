@@ -1,52 +1,83 @@
 package com.errorrepo.mangacloud
 
+import android.net.Uri
 import com.lagradost.cloudstream3.app
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONObject
-import java.net.URLEncoder
 
 class MangaDexClient(private val prefs: PrefsStore) {
 
     companion object {
         private const val API_BASE = "https://api.mangadex.org"
         private const val UPLOADS_BASE = "https://uploads.mangadex.org"
+        private const val MD_USER_AGENT =
+            "MangaCloud/1.0 (https://github.com/error-898-15/errorrepo)"
     }
 
-    private fun contentRatingParams(): String {
-        val includeNsfw = prefs.getReaderConfig().includeNsfw
-        return buildString {
-            append("&contentRating[]=safe")
-            append("&contentRating[]=suggestive")
-            if (includeNsfw) {
-                append("&contentRating[]=erotica")
-                append("&contentRating[]=pornographic")
+    private suspend fun httpGetJson(url: String): JSONObject = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", MD_USER_AGENT)
+            .build()
+        app.baseClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                error("MangaDex HTTP ${resp.code}: ${body.take(160)}")
             }
+            JSONObject(body)
         }
+    }
+
+    private fun buildMangaQueryUrl(
+        limit: Int,
+        offset: Int,
+        orderField: String,
+        query: String? = null
+    ): String {
+        val builder = Uri.parse("$API_BASE/manga").buildUpon()
+            .appendQueryParameter("limit", limit.toString())
+            .appendQueryParameter("offset", offset.toString())
+            .appendQueryParameter("includes[]", "cover_art")
+            .appendQueryParameter("contentRating[]", "safe")
+            .appendQueryParameter("contentRating[]", "suggestive")
+
+        if (prefs.getReaderConfig().includeNsfw) {
+            builder.appendQueryParameter("contentRating[]", "erotica")
+            builder.appendQueryParameter("contentRating[]", "pornographic")
+        }
+
+        if (!query.isNullOrBlank()) {
+            builder.appendQueryParameter("title", query.trim())
+            builder.appendQueryParameter("order[relevance]", "desc")
+        } else {
+            builder.appendQueryParameter("order[$orderField]", "desc")
+            builder.appendQueryParameter("hasAvailableChapters", "true")
+        }
+        return builder.build().toString()
     }
 
     suspend fun getPopular(page: Int): List<MangaItem> {
         val offset = (page - 1).coerceAtLeast(0) * 24
-        val url = "$API_BASE/manga?limit=24&offset=$offset&order[followedCount]=desc" +
-            "&includes[]=cover_art${contentRatingParams()}&hasAvailableChapters=true"
+        val url = buildMangaQueryUrl(limit = 24, offset = offset, orderField = "followedCount")
         return fetchMangaList(url)
     }
 
     suspend fun getLatest(page: Int): List<MangaItem> {
         val offset = (page - 1).coerceAtLeast(0) * 24
-        val url = "$API_BASE/manga?limit=24&offset=$offset&order[latestUploadedChapter]=desc" +
-            "&includes[]=cover_art${contentRatingParams()}&hasAvailableChapters=true"
+        val url = buildMangaQueryUrl(limit = 24, offset = offset, orderField = "latestUploadedChapter")
         return fetchMangaList(url)
     }
 
     suspend fun search(query: String): List<MangaItem> {
-        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = "$API_BASE/manga?limit=24&title=$encoded&order[relevance]=desc" +
-            "&includes[]=cover_art${contentRatingParams()}"
+        val url = buildMangaQueryUrl(limit = 24, offset = 0, orderField = "relevance", query = query)
         return fetchMangaList(url)
     }
 
     private suspend fun fetchMangaList(url: String): List<MangaItem> {
-        val body = app.get(url, headers = mapOf("Accept" to "application/json")).text
-        val root = JSONObject(body)
+        val root = httpGetJson(url)
         val data = root.optJSONArray("data") ?: return emptyList()
 
         return buildList {
@@ -73,11 +104,14 @@ class MangaDexClient(private val prefs: PrefsStore) {
 
     suspend fun getDetails(mangaUrl: String): MangaDetails {
         val mangaId = extractMangaId(mangaUrl)
-        val metaJson = app.get(
-            "$API_BASE/manga/$mangaId?includes[]=cover_art&includes[]=author&includes[]=artist",
-            headers = mapOf("Accept" to "application/json")
-        ).text
-        val data = JSONObject(metaJson).getJSONObject("data")
+        val metaUrl = Uri.parse("$API_BASE/manga/$mangaId").buildUpon()
+            .appendQueryParameter("includes[]", "cover_art")
+            .appendQueryParameter("includes[]", "author")
+            .appendQueryParameter("includes[]", "artist")
+            .build()
+            .toString()
+
+        val data = httpGetJson(metaUrl).getJSONObject("data")
         val attrs = data.getJSONObject("attributes")
         val title = extractLocalizedTitle(attrs)
         val descObj = attrs.optJSONObject("description")
@@ -118,20 +152,32 @@ class MangaDexClient(private val prefs: PrefsStore) {
     }
 
     private suspend fun fetchAllChapters(mangaId: String): List<MangaChapter> {
-        val lang = prefs.getReaderConfig().mangadexLang
-        val langQuery = if (lang == "all" || lang.isBlank()) "" else "&translatedLanguage[]=$lang"
+        val cfg = prefs.getReaderConfig()
+        val lang = cfg.mangadexLang
         val collected = mutableListOf<MangaChapter>()
         var offset = 0
         val limit = 100
         var total = Int.MAX_VALUE
 
         while (offset < total && offset < 5000) {
-            val feedUrl = "$API_BASE/manga/$mangaId/feed?limit=$limit&offset=$offset" +
-                "$langQuery&order[volume]=asc&order[chapter]=asc" +
-                "&includes[]=scanlation_group${contentRatingParams()}"
-            val json = JSONObject(
-                app.get(feedUrl, headers = mapOf("Accept" to "application/json")).text
-            )
+            val builder = Uri.parse("$API_BASE/manga/$mangaId/feed").buildUpon()
+                .appendQueryParameter("limit", limit.toString())
+                .appendQueryParameter("offset", offset.toString())
+                .appendQueryParameter("order[volume]", "asc")
+                .appendQueryParameter("order[chapter]", "asc")
+                .appendQueryParameter("includes[]", "scanlation_group")
+                .appendQueryParameter("contentRating[]", "safe")
+                .appendQueryParameter("contentRating[]", "suggestive")
+
+            if (cfg.includeNsfw) {
+                builder.appendQueryParameter("contentRating[]", "erotica")
+                builder.appendQueryParameter("contentRating[]", "pornographic")
+            }
+            if (lang != "all" && lang.isNotBlank()) {
+                builder.appendQueryParameter("translatedLanguage[]", lang)
+            }
+
+            val json = httpGetJson(builder.build().toString())
             total = json.optInt("total", 0)
             val arr = json.optJSONArray("data") ?: break
             if (arr.length() == 0) break
@@ -163,18 +209,12 @@ class MangaDexClient(private val prefs: PrefsStore) {
             }
             offset += limit
         }
-
-        // Deduplicate same chapter numbers preferring first entry while preserving order
         return collected
     }
 
     suspend fun getChapterPages(chapterUrl: String): List<MangaPageItem> {
         val chapterId = chapterUrl.removePrefix("mangadex://chapter/").substringAfterLast("/")
-        val respText = app.get(
-            "$API_BASE/at-home/server/$chapterId",
-            headers = mapOf("Accept" to "application/json")
-        ).text
-        val root = JSONObject(respText)
+        val root = httpGetJson("$API_BASE/at-home/server/$chapterId")
         val baseUrl = root.optString("baseUrl")
         val chapterObj = root.getJSONObject("chapter")
         val hash = chapterObj.optString("hash")
@@ -185,10 +225,8 @@ class MangaDexClient(private val prefs: PrefsStore) {
             ?: chapterObj.optJSONArray("data")
             ?: return emptyList()
 
-        val headers = mapOf(
-            "Referer" to "https://mangadex.org/",
-            "User-Agent" to "MangaCloud/1.0"
-        )
+        // MangaDex @Home CDN nodes prefer clean User-Agent without Referer spoofing
+        val headers = mapOf("User-Agent" to MD_USER_AGENT)
         return buildList {
             for (i in 0 until pagesArr.length()) {
                 val fileName = pagesArr.getString(i)

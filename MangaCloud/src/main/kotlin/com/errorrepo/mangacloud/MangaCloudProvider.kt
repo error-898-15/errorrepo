@@ -14,7 +14,8 @@ import java.util.concurrent.ConcurrentHashMap
 class MangaCloudProvider(
     private val appContext: Context,
     private val prefs: PrefsStore,
-    private val bridge: AniyomiBridge
+    private val bridge: AniyomiBridge,
+    private val onOpenSettings: (Context) -> Unit
 ) : MainAPI() {
 
     private val mangaDex = MangaDexClient(prefs)
@@ -31,11 +32,14 @@ class MangaCloudProvider(
 
     override val mainPage: List<MainPageData>
         get() {
-            val pairs = mutableListOf<Pair<String, String>>()
-            // Always-available entry point to the settings sheet
-            pairs.add(SETTINGS_DATA to "⚙ MangaCloud Settings")
-
             val enabled = runCatching { prefs.getEnabledSources() }.getOrDefault(emptyList<MangaSourceDescriptor>())
+            val showSettings = runCatching { prefs.getReaderConfig().showHomeSettingsCard }.getOrDefault(true)
+            val pairs = mutableListOf<Pair<String, String>>()
+
+            if (showSettings) {
+                pairs.add(SETTINGS_DATA to "⚙ MangaCloud Settings")
+            }
+
             enabled.forEach { src ->
                 if (src.isBuiltIn) {
                     pairs.add("md:popular" to "MangaDex • Popular")
@@ -45,7 +49,7 @@ class MangaCloudProvider(
                     pairs.add("ani:lat:${src.sourceKey}" to "${src.displayName} • Latest")
                 }
             }
-            if (enabled.isEmpty()) {
+            if (pairs.none { it.first != SETTINGS_DATA }) {
                 pairs.add("md:popular" to "MangaDex • Popular")
                 pairs.add("md:latest" to "MangaDex • Latest Updates")
             }
@@ -63,10 +67,10 @@ class MangaCloudProvider(
             if (currentPage > 1) return newHomePageResponse(emptyList(), hasNext = false)
             val card = newAnimeSearchResponse(
                 "Open MangaCloud Settings",
-                SETTINGS_URL,
-                TvType.Others
+                MangaCloudConstants.SETTINGS_TRIGGER_URL,
+                TvType.Anime
             ) {
-                this.posterUrl = null
+                this.posterUrl = MangaCloudConstants.SETTINGS_CARD_POSTER
             }
             return newHomePageResponse(
                 listOf(HomePageList(request.name, listOf(card), isHorizontalImages = false)),
@@ -118,11 +122,17 @@ class MangaCloudProvider(
     }
 
     override suspend fun load(url: String): LoadResponse {
-        if (url == SETTINGS_URL) {
-            SettingsOpener.open(HostApp.currentActivity(), appContext, prefs, bridge)
-            return newAnimeLoadResponse("MangaCloud Settings", url, TvType.Others) {
-                this.plot = "The MangaCloud settings sheet should be open now.\n" +
-                    "Add Aniyomi repos, download providers, select sources and customise the reader."
+        if (url == MangaCloudConstants.SETTINGS_TRIGGER_URL) {
+            onOpenSettings(HostApp.currentActivity() ?: appContext)
+            val openEp = newEpisode(MangaCloudConstants.SETTINGS_TRIGGER_URL) {
+                this.name = "Tap to Open MangaCloud Settings"
+                this.season = 1
+                this.episode = 1
+            }
+            return newAnimeLoadResponse("MangaCloud Settings", url, TvType.Anime) {
+                this.posterUrl = MangaCloudConstants.SETTINGS_CARD_POSTER
+                this.plot = "Manage Aniyomi repositories, download manga providers, select multiple active sources, and configure reader gestures."
+                addEpisodes(DubStatus.Subbed, listOf(openEp))
             }
         }
 
@@ -186,6 +196,11 @@ class MangaCloudProvider(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        if (data == MangaCloudConstants.SETTINGS_TRIGGER_URL) {
+            onOpenSettings(HostApp.currentActivity() ?: appContext)
+            return true
+        }
+
         val session = resolveSession(data) ?: error("Could not restore manga chapter session")
         val pages = resolvePages(session)
         if (pages.isEmpty()) {
@@ -259,6 +274,5 @@ class MangaCloudProvider(
 
     companion object {
         private const val SETTINGS_DATA = "mc:settings"
-        private const val SETTINGS_URL = "mangacloud://settings"
     }
 }

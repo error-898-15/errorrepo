@@ -75,7 +75,6 @@ class SettingsSheet(
             setPadding(dp(18), dp(20), dp(18), dp(18))
         }
 
-        // Header matching reference screenshot
         sheetCard.addView(buildHeader())
 
         val scroll = ScrollView(hostContext).apply {
@@ -92,7 +91,6 @@ class SettingsSheet(
         scroll.addView(bodyContainer)
         sheetCard.addView(scroll)
 
-        // Footer watermark & Cancel / Save & Close buttons
         sheetCard.addView(buildFooter())
 
         rootFrame.addView(
@@ -204,7 +202,7 @@ class SettingsSheet(
                 emoji = "🐙",
                 title = "GitHub & Developer",
                 subtitle = "${MangaCloudConstants.DEVELOPER_NAME} • ${MangaCloudConstants.REPO_LABEL}",
-                trailingText = "v1.0",
+                trailingText = "v2",
                 trailingAccent = false
             ) { openGithubDeveloperModal() }
         )
@@ -344,10 +342,6 @@ class SettingsSheet(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Sub-Modal 1: Add & Manage Aniyomi Repos
-    // -------------------------------------------------------------------------
-
     private fun openAddRepoModal() {
         val (dlg, content) = createSubDialog("Add Aniyomi Repo", "Paste index.min.json URL")
 
@@ -476,10 +470,6 @@ class SettingsSheet(
         refreshRepoRows()
         dlg.show()
     }
-
-    // -------------------------------------------------------------------------
-    // Sub-Modal 2: Download Provider (from Aniyomi index.min.json)
-    // -------------------------------------------------------------------------
 
     private fun openDownloadProviderModal() {
         val (dlg, content) = createSubDialog("Download Provider", "Install Aniyomi manga extensions")
@@ -639,10 +629,6 @@ class SettingsSheet(
         dlg.show()
     }
 
-    // -------------------------------------------------------------------------
-    // Sub-Modal 3: Select Multiple Sources
-    // -------------------------------------------------------------------------
-
     private fun openSelectMultipleModal() {
         val (dlg, content) = createSubDialog("Select Multiple Sources", "Active providers for Home & Search")
         val allSources = prefs.getAllKnownSources()
@@ -728,10 +714,6 @@ class SettingsSheet(
         dlg.show()
     }
 
-    // -------------------------------------------------------------------------
-    // Sub-Modal 4: Reader & Gesture Defaults
-    // -------------------------------------------------------------------------
-
     private fun openReaderConfigModal() {
         val (dlg, content) = createSubDialog("Reader & Gestures", "Customize default manga player behavior")
 
@@ -777,12 +759,12 @@ class SettingsSheet(
             draftReaderConfig = draftReaderConfig.copy(mangadexLang = next)
         }
 
+        addCycleOption("Home Settings Shortcut", { if (draftReaderConfig.showHomeSettingsCard) "Shown on Home" else "Hidden on Home" }) {
+            draftReaderConfig = draftReaderConfig.copy(showHomeSettingsCard = !draftReaderConfig.showHomeSettingsCard)
+        }
+
         dlg.show()
     }
-
-    // -------------------------------------------------------------------------
-    // Sub-Modal 5: GitHub & Developer
-    // -------------------------------------------------------------------------
 
     private fun openGithubDeveloperModal() {
         val (dlg, content) = createSubDialog("GitHub & Developer", "Repository & extension metadata")
@@ -832,10 +814,6 @@ class SettingsSheet(
         content.addView(infoCard)
         dlg.show()
     }
-
-    // -------------------------------------------------------------------------
-    // UI Helpers
-    // -------------------------------------------------------------------------
 
     private fun createSubDialog(title: String, subtitle: String): Pair<Dialog, LinearLayout> {
         val dlg = Dialog(hostContext).apply {

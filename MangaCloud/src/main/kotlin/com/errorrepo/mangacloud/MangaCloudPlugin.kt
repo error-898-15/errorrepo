@@ -13,14 +13,12 @@ class MangaCloudPlugin : BasePlugin() {
         val prefs = PrefsStore(appContext)
         val aniyomiBridge = AniyomiBridge(appContext, prefs)
 
-        // Pre-warm installed Aniyomi extensions in background
-        aniyomiBridge.preloadInstalledExtensionsAsync()
-
         val openSettings: (Context) -> Unit = { ctx ->
             SettingsOpener.open(ctx, appContext, prefs, aniyomiBridge)
         }
-        // CloudStream shows a settings button for plugins that expose `openSettings`.
-        // BasePlugin may or may not declare it depending on library version, so set it via reflection.
+
+        // CloudStream shows a settings (sliders) button for plugins that expose `openSettings`.
+        // BasePlugin may or may not declare it depending on the library version, so set it via reflection.
         runCatching {
             val setter = this.javaClass.methods.firstOrNull {
                 it.name == "setOpenSettings" && it.parameterTypes.size == 1
@@ -28,6 +26,16 @@ class MangaCloudPlugin : BasePlugin() {
             setter?.invoke(this, openSettings)
         }
 
-        registerMainAPI(MangaCloudProvider(appContext, prefs, aniyomiBridge))
+        registerMainAPI(
+            MangaCloudProvider(
+                appContext = appContext,
+                prefs = prefs,
+                bridge = aniyomiBridge,
+                onOpenSettings = openSettings
+            )
+        )
+
+        // Pre-warm installed Aniyomi extensions in background
+        runCatching { aniyomiBridge.preloadInstalledExtensionsAsync() }
     }
 }
