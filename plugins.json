@@ -199,10 +199,10 @@
     },
     {
         "iconUrl": "https://raw.githubusercontent.com/error-898-15/errorrepo/main/assets/logo.png",
-        "fileHash": "sha256-94f40a202caf300c83930eaaeb35fe94fbffa4c57c525f79848ccec5cf407c41",
+        "fileHash": "sha256-dc21529ccc87462ad504a5f40016f8e97321aa1eef778da3ca1965e0a2883f3d",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/error-898-15/errorrepo",
-        "fileSize": 124538,
+        "fileSize": 125313,
         "status": 1,
         "language": "en",
         "authors": [
