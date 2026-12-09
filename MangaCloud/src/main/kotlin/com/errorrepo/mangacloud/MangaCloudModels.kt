@@ -13,12 +13,14 @@ object MangaCloudConstants {
     const val REPO_LABEL = "errorrepo"
     const val SOURCE_KEY_MANGADEX = "builtin:mangadex"
     const val DEFAULT_MANGADEX_URL = "https://mangadex.org"
+    const val KEIYOUSHI_REPO_URL =
+        "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json"
 }
 
 enum class ReaderLayoutMode(val label: String, val key: String) {
-    WEBTOON("Webtoon", "webtoon"),
-    PAGED_LTR("Paged LTR", "ltr"),
-    PAGED_RTL("Paged RTL", "rtl"),
+    WEBTOON("Webtoon (Vertical)", "webtoon"),
+    PAGED_LTR("Paged (Left to Right)", "ltr"),
+    PAGED_RTL("Paged (Right to Left)", "rtl"),
     DOUBLE_SPREAD("Double Spread", "spread");
 
     companion object {
@@ -30,7 +32,7 @@ enum class ReaderLayoutMode(val label: String, val key: String) {
 enum class ReaderFitMode(val label: String, val key: String) {
     FIT_WIDTH("Fit Width", "width"),
     FIT_HEIGHT("Fit Height", "height"),
-    ORIGINAL("Original", "original");
+    ORIGINAL("Original Size", "original");
 
     companion object {
         fun fromKey(key: String?): ReaderFitMode =
@@ -41,7 +43,7 @@ enum class ReaderFitMode(val label: String, val key: String) {
 enum class TapZonePreset(val label: String, val key: String) {
     STANDARD("Standard (L:Prev / R:Next)", "standard"),
     MANGA_RTL("Manga RTL (L:Next / R:Prev)", "manga_rtl"),
-    L_SHAPED("L-Shaped (Tap Top/Right:Next)", "l_shaped"),
+    L_SHAPED("L-Shaped (Top/Right:Next)", "l_shaped"),
     DISABLED("Tap Zones Off", "off");
 
     companion object {
@@ -60,8 +62,10 @@ data class RepoEntry(
     fun baseUrl(): String {
         val trimmed = indexUrl.trimEnd('/')
         return when {
-            trimmed.endsWith("/index.min.json") -> trimmed.removeSuffix("/index.min.json")
-            trimmed.endsWith("/index.json") -> trimmed.removeSuffix("/index.json")
+            trimmed.endsWith("/index.min.json", ignoreCase = true) ->
+                trimmed.dropLast("/index.min.json".length)
+            trimmed.endsWith("/index.json", ignoreCase = true) ->
+                trimmed.dropLast("/index.json".length)
             else -> trimmed
         }
     }
@@ -99,12 +103,20 @@ data class RepoSourceMeta(
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): RepoSourceMeta = RepoSourceMeta(
-            name = obj.optString("name"),
-            lang = obj.optString("lang", "en"),
-            id = obj.optString("id"),
-            baseUrl = obj.optString("baseUrl")
-        )
+        fun fromJson(obj: JSONObject): RepoSourceMeta {
+            val langVal = obj.optString("lang")
+                .ifBlank { obj.optString("language") }
+                .ifBlank { "en" }
+            val urlVal = obj.optString("baseUrl")
+                .ifBlank { obj.optString("homeUrl") }
+                .ifBlank { obj.optString("url") }
+            return RepoSourceMeta(
+                name = obj.optString("name"),
+                lang = langVal,
+                id = obj.optString("id"),
+                baseUrl = urlVal
+            )
+        }
     }
 }
 
@@ -117,12 +129,31 @@ data class RepoExtensionItem(
     val version: String,
     val nsfw: Int,
     val repoBaseUrl: String,
-    val sources: List<RepoSourceMeta>
+    val sources: List<RepoSourceMeta>,
+    val directApkUrl: String = "",
+    val directIconUrl: String = ""
 ) {
-    val apkUrl: String get() = "${repoBaseUrl.trimEnd('/')}/apk/$apk"
-    val iconUrl: String get() = "${repoBaseUrl.trimEnd('/')}/icon/$pkg.png"
-    val displayName: String get() = name.removePrefix("Tachiyomi: ").removePrefix("Aniyomi: ").trim()
+    val apkUrl: String
+        get() = when {
+            directApkUrl.startsWith("http://") || directApkUrl.startsWith("https://") -> directApkUrl
+            apk.startsWith("http://") || apk.startsWith("https://") -> apk
+            else -> "${repoBaseUrl.trimEnd('/')}/apk/$apk"
+        }
+
+    val iconUrl: String
+        get() = when {
+            directIconUrl.startsWith("http://") || directIconUrl.startsWith("https://") -> directIconUrl
+            else -> "${repoBaseUrl.trimEnd('/')}/icon/$pkg.png"
+        }
+
+    val displayName: String
+        get() = name.removePrefix("Tachiyomi: ").removePrefix("Aniyomi: ").trim()
 }
+
+data class CatalogLoadResult(
+    val items: List<RepoExtensionItem>,
+    val skippedAnimeCount: Int = 0
+)
 
 data class InstalledExtension(
     val pkg: String,
@@ -150,7 +181,8 @@ data class InstalledExtension(
             val arr = obj.optJSONArray("sources") ?: JSONArray()
             val list = buildList {
                 for (i in 0 until arr.length()) {
-                    add(RepoSourceMeta.fromJson(arr.getJSONObject(i)))
+                    val sObj = arr.optJSONObject(i) ?: continue
+                    add(RepoSourceMeta.fromJson(sObj))
                 }
             }
             return InstalledExtension(
@@ -251,7 +283,8 @@ data class MangaChapterSession(
             val arr = obj.optJSONArray("chapters") ?: JSONArray()
             val list = buildList {
                 for (i in 0 until arr.length()) {
-                    add(MangaChapter.fromJson(arr.getJSONObject(i)))
+                    val chObj = arr.optJSONObject(i) ?: continue
+                    add(MangaChapter.fromJson(chObj))
                 }
             }
             return MangaChapterSession(
@@ -296,7 +329,7 @@ object MangaUrlCodec {
     fun decode(encoded: String): Pair<String, String> {
         val trimmed = encoded.trim()
 
-        // 1. JSON format: {"k":"...","u":"..."} (also tolerates accidental prefix before '{')
+        // 1. JSON format: {"k":"...","u":"..."} (tolerates any accidental prefix before '{')
         val jsonStart = trimmed.indexOf('{')
         if (jsonStart >= 0 && trimmed.endsWith("}")) {
             val parsed = runCatching { JSONObject(trimmed.substring(jsonStart)) }.getOrNull()
@@ -360,7 +393,8 @@ class PrefsStore(context: Context) {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    add(RepoEntry.fromJson(arr.getJSONObject(i)))
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(RepoEntry.fromJson(obj))
                 }
             }
         }.getOrDefault(emptyList())
@@ -371,14 +405,7 @@ class PrefsStore(context: Context) {
         prefs.edit().putString(KEY_REPOS, arr.toString()).apply()
     }
 
-    fun cacheRepoIndexRaw(repoId: String, rawJson: String) {
-        prefs.edit().putString("$KEY_REPO_CATALOG_CACHE$repoId", rawJson).apply()
-    }
-
-    fun getCachedRepoIndexRaw(repoId: String): String? =
-        prefs.getString("$KEY_REPO_CATALOG_CACHE$repoId", null)
-
-    fun removeCachedRepoIndex(repoId: String) {
+    fun removeLegacyCachedRepoIndex(repoId: String) {
         prefs.edit().remove("$KEY_REPO_CATALOG_CACHE$repoId").apply()
     }
 
@@ -388,7 +415,8 @@ class PrefsStore(context: Context) {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    add(InstalledExtension.fromJson(arr.getJSONObject(i)))
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(InstalledExtension.fromJson(obj))
                 }
             }
         }.getOrDefault(emptyList())

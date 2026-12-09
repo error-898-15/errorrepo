@@ -138,7 +138,7 @@ class SettingsSheet(
             titleRow.addView(titleText)
 
             val subtitle = TextView(hostContext).apply {
-                text = "Configure Aniyomi repos, providers & manga reader"
+                text = "Configure Aniyomi / Mihon repos, providers & manga reader"
                 setTextColor(Color.parseColor("#5CC8F2"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setPadding(0, dp(4), 0, 0)
@@ -160,8 +160,8 @@ class SettingsSheet(
             buildSettingCard(
                 emoji = "🔗",
                 title = "Add Repo",
-                subtitle = if (repos.isEmpty()) "Add Aniyomi index.min.json repository URLs"
-                else "${repos.size} repo(s) • ${repos.sumOf { it.extensionCount }} listed providers",
+                subtitle = if (repos.isEmpty()) "Add Keiyoushi / Aniyomi index.json or index.min.json URLs"
+                else "${repos.size} repo(s) • ${repos.sumOf { it.extensionCount }} manga providers",
                 trailingText = "${repos.size}",
                 trailingAccent = true
             ) { openAddRepoModal() }
@@ -203,7 +203,7 @@ class SettingsSheet(
                 emoji = "🐙",
                 title = "GitHub & Developer",
                 subtitle = "${MangaCloudConstants.DEVELOPER_NAME} • ${MangaCloudConstants.REPO_LABEL}",
-                trailingText = "v3",
+                trailingText = "v4",
                 trailingAccent = false
             ) { openGithubDeveloperModal() }
         )
@@ -345,10 +345,10 @@ class SettingsSheet(
     }
 
     private fun openAddRepoModal() {
-        val (dlg, content) = createSubDialog("Add Aniyomi Repo", "Paste index.min.json URL")
+        val (dlg, content) = createSubDialog("Add Manga Repo", "Supports index.json (Keiyoushi/Mihon) & index.min.json")
 
         val input = EditText(hostContext).apply {
-            hint = "https://raw.githubusercontent.com/.../index.min.json"
+            hint = "https://raw.githubusercontent.com/.../index.json"
             setHintTextColor(Color.parseColor("#5C6C82"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -377,7 +377,7 @@ class SettingsSheet(
             val repos = prefs.getRepos()
             if (repos.isEmpty()) {
                 listContainer.addView(TextView(hostContext).apply {
-                    text = "No Aniyomi repositories added yet."
+                    text = "No repositories added yet. Tap Quick Add Keiyoushi or paste a repo URL above."
                     setTextColor(Color.parseColor("#7C8CA3"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     setPadding(0, dp(12), 0, dp(12))
@@ -410,7 +410,7 @@ class SettingsSheet(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 })
                 infoCol.addView(TextView(hostContext).apply {
-                    text = "${repo.extensionCount} extensions • ${repo.indexUrl}"
+                    text = "${repo.extensionCount} manga providers • ${repo.indexUrl}"
                     setTextColor(Color.parseColor("#8C9BB0"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     maxLines = 2
@@ -422,8 +422,8 @@ class SettingsSheet(
                     uiScope.launch {
                         val res = bridge.syncRepo(repo)
                         statusLabel.text = res.fold(
-                            onSuccess = { "Synced ${it.extensionCount} extensions" },
-                            onFailure = { "Sync failed: ${it.message}" }
+                            onSuccess = { "Synced ${it.name} (${it.extensionCount} manga providers)" },
+                            onFailure = { "Sync failed: ${it.message?.take(200)}" }
                         )
                         refreshRepoRows()
                         renderMainCards()
@@ -441,32 +441,60 @@ class SettingsSheet(
             }
         }
 
-        val addBtn = buildPrimaryButton("Add & Validate Repo") {
-            val url = input.text.toString().trim()
+        fun submitRepoUrl(rawUrl: String) {
+            val url = rawUrl.trim()
             if (url.isBlank()) {
                 toast("Enter a repo URL first")
-                return@buildPrimaryButton
+                return
             }
             statusLabel.visibility = View.VISIBLE
-            statusLabel.text = "Fetching index.min.json..."
+            statusLabel.text = "Fetching & validating repository..."
             uiScope.launch {
                 val res = bridge.fetchAndRegisterRepo(url)
                 res.fold(
                     onSuccess = { entry ->
                         input.setText("")
-                        statusLabel.text = "Added ${entry.name} (${entry.extensionCount} extensions)"
+                        statusLabel.text = if (entry.extensionCount > 0) {
+                            "Added ${entry.name} (${entry.extensionCount} manga providers)"
+                        } else {
+                            "Added ${entry.name} (0 manga providers — looks like an anime-only repo)"
+                        }
                         refreshRepoRows()
                         renderMainCards()
                     },
                     onFailure = { err ->
-                        statusLabel.text = "Error: ${err.message}"
+                        statusLabel.text = "Error: ${err.message?.take(220) ?: "Failed to add repo"}"
                     }
                 )
             }
         }
 
+        val addBtn = buildPrimaryButton("Add & Validate Repo") {
+            submitRepoUrl(input.text.toString())
+        }
+
+        val quickAddKeiyoushi = TextView(hostContext).apply {
+            text = "⚡ Quick Add: Keiyoushi Manga Repo (1,700+ providers)"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#86E2FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#132234"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#2A4B6C"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            setOnClickListener { submitRepoUrl(MangaCloudConstants.KEIYOUSHI_REPO_URL) }
+        }
+
         content.addView(input)
         content.addView(addBtn)
+        content.addView(quickAddKeiyoushi)
         content.addView(statusLabel)
         content.addView(listContainer)
         refreshRepoRows()
@@ -474,10 +502,19 @@ class SettingsSheet(
     }
 
     private fun openDownloadProviderModal() {
-        val (dlg, content) = createSubDialog("Download Provider", "Install Aniyomi manga extensions")
+        val (dlg, content) = createSubDialog("Download Provider", "Install manga extensions from added repos")
+
+        val topRow = LinearLayout(hostContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
 
         val searchBox = EditText(hostContext).apply {
-            hint = "Search provider name or lang (e.g. en, mangapark)..."
+            hint = "Search provider or lang (e.g. en, mangapark, asura)..."
             setHintTextColor(Color.parseColor("#5C6C82"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -488,46 +525,68 @@ class SettingsSheet(
             }
             setPadding(dp(12), dp(10), dp(12), dp(10))
             isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         val loadingBar = ProgressBar(hostContext).apply {
             visibility = View.VISIBLE
             setPadding(0, dp(12), 0, dp(12))
         }
+        val summaryTv = TextView(hostContext).apply {
+            setTextColor(Color.parseColor("#7C8CA3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, 0, 0, dp(8))
+            visibility = View.GONE
+        }
         val listContainer = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        content.addView(searchBox)
-        content.addView(loadingBar)
-        content.addView(listContainer)
-
-        var catalog: List<RepoExtensionItem> = emptyList()
+        var catalogResult = CatalogLoadResult(emptyList(), 0)
 
         fun renderCatalog(filter: String) {
             listContainer.removeAllViews()
             val q = filter.trim().lowercase()
             val installedMap = prefs.getInstalledExtensions().associateBy { it.pkg }
-            val filtered = catalog.filter {
+            val allMatched = catalogResult.items.filter { item ->
                 q.isBlank() ||
-                    it.displayName.lowercase().contains(q) ||
-                    it.lang.lowercase().contains(q)
-            }.take(80)
-
-            if (filtered.isEmpty()) {
-                listContainer.addView(TextView(hostContext).apply {
-                    text = if (prefs.getRepos().isEmpty()) {
-                        "Add an Aniyomi repo URL in 'Add Repo' first."
-                    } else {
-                        "No matching manga providers found."
+                    item.displayName.lowercase().contains(q) ||
+                    item.lang.lowercase().contains(q) ||
+                    item.sources.any {
+                        it.name.lowercase().contains(q) || it.lang.lowercase().contains(q)
                     }
-                    setTextColor(Color.parseColor("#8C9BB0"))
-                    setPadding(0, dp(14), 0, dp(14))
+            }
+            val shown = allMatched.take(100)
+
+            summaryTv.visibility = View.VISIBLE
+            summaryTv.text = when {
+                allMatched.isNotEmpty() ->
+                    "Showing ${shown.size} of ${allMatched.size} manga provider(s)" +
+                        if (allMatched.size > shown.size) " — type in search to filter" else ""
+                else -> ""
+            }
+
+            if (shown.isEmpty()) {
+                val msg = when {
+                    prefs.getRepos().isEmpty() ->
+                        "Add a manga repo (like Keiyoushi) in 'Add Repo' first."
+                    catalogResult.items.isEmpty() && catalogResult.skippedAnimeCount > 0 ->
+                        "${catalogResult.skippedAnimeCount} extension(s) in your repo are Aniyomi Anime extensions (not Manga).\n\nPlease add a Manga repo such as Keiyoushi in 'Add Repo'."
+                    q.isNotBlank() ->
+                        "No manga providers matching \"$filter\"."
+                    else ->
+                        "No manga providers found. Tap Refresh above or sync your repo."
+                }
+                listContainer.addView(TextView(hostContext).apply {
+                    text = msg
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(4), dp(14), dp(4), dp(14))
                 })
                 return
             }
 
-            filtered.forEach { item ->
+            shown.forEach { item ->
                 val isInstalled = installedMap.containsKey(item.pkg)
                 val row = LinearLayout(hostContext).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -562,7 +621,7 @@ class SettingsSheet(
                 })
 
                 val actionBtn = TextView(hostContext).apply {
-                    text = if (isInstalled) "Installed (Remove)" else "Download"
+                    text = if (isInstalled) "Remove" else "Download"
                     setTextColor(if (isInstalled) Color.parseColor("#FB7185") else Color.parseColor("#041521"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     typeface = Typeface.DEFAULT_BOLD
@@ -615,6 +674,31 @@ class SettingsSheet(
             }
         }
 
+        fun loadCatalog(force: Boolean) {
+            loadingBar.visibility = View.VISIBLE
+            summaryTv.visibility = View.GONE
+            listContainer.removeAllViews()
+            uiScope.launch {
+                catalogResult = withContext(Dispatchers.IO) {
+                    bridge.loadCatalogFromAllRepos(forceRefresh = force)
+                }
+                loadingBar.visibility = View.GONE
+                renderCatalog(searchBox.text.toString())
+            }
+        }
+
+        val refreshBtn = buildPillButton("Refresh", "#1E293B", "#5CC8F2") {
+            loadCatalog(force = true)
+        }
+
+        topRow.addView(searchBox)
+        topRow.addView(refreshBtn)
+
+        content.addView(topRow)
+        content.addView(summaryTv)
+        content.addView(loadingBar)
+        content.addView(listContainer)
+
         searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -623,11 +707,7 @@ class SettingsSheet(
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        uiScope.launch {
-            catalog = withContext(Dispatchers.IO) { bridge.loadCatalogFromAllRepos(forceRefresh = false) }
-            loadingBar.visibility = View.GONE
-            renderCatalog("")
-        }
+        loadCatalog(force = false)
         dlg.show()
     }
 
@@ -790,7 +870,7 @@ class SettingsSheet(
         infoCard.addView(TextView(hostContext).apply {
             text = "Developer: ${MangaCloudConstants.DEVELOPER_NAME}\n" +
                 "Repository: ${MangaCloudConstants.GITHUB_REPO_URL}\n" +
-                "Engines: Aniyomi index.min.json + DexClassLoader + MangaDex API v5"
+                "Engines: Mihon/Keiyoushi v2 + Aniyomi + DexClassLoader + MangaDex API v5"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(8), 0, dp(14))

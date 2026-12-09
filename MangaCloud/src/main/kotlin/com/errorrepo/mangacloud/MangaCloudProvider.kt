@@ -112,11 +112,31 @@ class MangaCloudProvider(
 
         val sourceName = src?.displayName ?: "MangaDex"
         val chapters = details.chapters
-        if (chapters.isEmpty()) {
-            error("No chapters found for ${details.title}")
+        val effectiveKey = if (src == null) MangaCloudConstants.SOURCE_KEY_MANGADEX else sourceKey
+
+        val responseUrl = if (effectiveKey == MangaCloudConstants.SOURCE_KEY_MANGADEX) {
+            details.url
+        } else {
+            MangaUrlCodec.encode(effectiveKey, targetUrl)
         }
 
-        val effectiveKey = if (src == null) MangaCloudConstants.SOURCE_KEY_MANGADEX else sourceKey
+        if (chapters.isEmpty()) {
+            return newAnimeLoadResponse(details.title, responseUrl, TvType.Anime) {
+                this.posterUrl = details.posterUrl
+                this.posterHeaders = details.posterHeaders
+                this.comingSoon = true
+                this.plot = buildString {
+                    append("Source: $sourceName\n")
+                    append("No readable chapters are currently hosted on $sourceName (may be licensed or external-only). Try another manga provider in MangaCloud Settings.")
+                    if (!details.description.isNullOrBlank()) {
+                        append("\n\n")
+                        append(details.description)
+                    }
+                }
+                this.tags = details.genres.takeIf { it.isNotEmpty() }
+            }
+        }
+
         sessionCache[cacheKey(effectiveKey, targetUrl)] = MangaChapterSession(
             mangaTitle = details.title,
             mangaUrl = targetUrl,
@@ -138,12 +158,6 @@ class MangaCloudProvider(
                 this.season = 1
                 this.episode = ch.chapterNumber?.toInt() ?: (idx + 1)
             }
-        }
-
-        val responseUrl = if (effectiveKey == MangaCloudConstants.SOURCE_KEY_MANGADEX) {
-            targetUrl
-        } else {
-            MangaUrlCodec.encode(effectiveKey, targetUrl)
         }
 
         return newAnimeLoadResponse(details.title, responseUrl, TvType.Anime) {

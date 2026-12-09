@@ -22,9 +22,10 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Parses Aniyomi/Tachiyomi `index.min.json` repositories, downloads extension APKs,
- * inspects `tachiyomi.extension.class` metadata, loads classes via `DexClassLoader`,
- * and provides a Universal Theme/DOM fallback when an APK requires host-only DI bytecode.
+ * Parses Tachiyomi / Aniyomi (`index.min.json` JSONArray) AND modern Mihon / Keiyoushi v2
+ * (`index.json` JSONObject with `extensionList.extensions`), caches indexes on disk,
+ * downloads extension APKs, loads classes via `DexClassLoader`, and provides a
+ * Universal Theme/DOM fallback when an APK requires host-only DI bytecode.
  */
 class AniyomiBridge(
     private val context: Context,
@@ -33,6 +34,9 @@ class AniyomiBridge(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val extDir: File by lazy {
         File(context.filesDir, "mangacloud_exts").apply { mkdirs() }
+    }
+    private val repoCacheDir: File by lazy {
+        File(context.filesDir, "mangacloud_repo_cache").apply { mkdirs() }
     }
     private val dexOutDir: File by lazy {
         File(context.codeCacheDir, "mangacloud_dex").apply { mkdirs() }
@@ -49,31 +53,81 @@ class AniyomiBridge(
         }
     }
 
+    private fun repoCacheFile(repoId: String): File = File(repoCacheDir, "$repoId.json")
+
+    private fun writeRepoCache(repoId: String, rawJson: String) {
+        runCatching {
+            repoCacheFile(repoId).writeText(rawJson, Charsets.UTF_8)
+            prefs.removeLegacyCachedRepoIndex(repoId)
+        }
+    }
+
+    private fun readRepoCache(repoId: String): String? {
+        val f = repoCacheFile(repoId)
+        if (!f.exists() || f.length() == 0L) return null
+        return runCatching { f.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
+    private data class ParsedRepoIndex(
+        val repoName: String?,
+        val items: List<RepoExtensionItem>,
+        val skippedAnimeCount: Int
+    )
+
     suspend fun fetchAndRegisterRepo(rawInputUrl: String): Result<RepoEntry> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedUrl = normalizeRepoIndexUrl(rawInputUrl)
-            val response = app.get(
-                normalizedUrl,
-                headers = mapOf("Accept" to "application/json", "User-Agent" to "MangaCloud/1.0")
-            )
-            if (response.code !in 200..299) {
-                error("HTTP ${response.code} fetching repo index")
-            }
-            val rawJson = response.text.trim()
-            val arr = JSONArray(rawJson)
+            val candidates = buildRepoCandidateUrls(rawInputUrl)
+            var lastError: Throwable? = null
+            var chosenUrl: String? = null
+            var chosenRaw: String? = null
+            var chosenParsed: ParsedRepoIndex? = null
 
-            val repoName = deriveRepoName(normalizedUrl)
-            val repoId = normalizedUrl.hashCode().toUInt().toString(16)
+            for (candidateUrl in candidates) {
+                val attempt = runCatching {
+                    val req = Request.Builder()
+                        .url(candidateUrl)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "MangaCloud/1.0")
+                        .build()
+                    val raw = app.baseClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("HTTP ${resp.code} fetching repo index")
+                        resp.body?.string()?.trim().orEmpty()
+                    }
+                    if (raw.isBlank()) error("Empty response from repo URL")
+                    val base = deriveBaseUrl(candidateUrl)
+                    val parsed = parseRepoIndexJson(raw, base)
+                    if (parsed.items.isEmpty() && parsed.skippedAnimeCount == 0) {
+                        error("Repo JSON contains 0 extensions")
+                    }
+                    Triple(candidateUrl, raw, parsed)
+                }
+                if (attempt.isSuccess) {
+                    val (url, raw, parsed) = attempt.getOrThrow()
+                    chosenUrl = url
+                    chosenRaw = raw
+                    chosenParsed = parsed
+                    break
+                } else {
+                    lastError = attempt.exceptionOrNull()
+                }
+            }
+
+            val finalUrl = chosenUrl ?: throw (lastError ?: IllegalStateException("Failed to fetch repo"))
+            val finalRaw = chosenRaw!!
+            val parsed = chosenParsed!!
+
+            val repoName = parsed.repoName?.takeIf { it.isNotBlank() } ?: deriveRepoName(finalUrl)
+            val repoId = finalUrl.hashCode().toUInt().toString(16)
             val entry = RepoEntry(
                 id = repoId,
                 name = repoName,
-                indexUrl = normalizedUrl,
+                indexUrl = finalUrl,
                 lastSyncedAt = System.currentTimeMillis(),
-                extensionCount = arr.length()
+                extensionCount = parsed.items.size
             )
 
-            prefs.cacheRepoIndexRaw(repoId, rawJson)
-            val updated = prefs.getRepos().filterNot { it.indexUrl == normalizedUrl } + entry
+            writeRepoCache(repoId, finalRaw)
+            val updated = prefs.getRepos().filterNot { it.indexUrl == finalUrl || it.id == repoId } + entry
             prefs.saveRepos(updated)
             entry
         }
@@ -82,56 +136,158 @@ class AniyomiBridge(
     suspend fun syncRepo(repo: RepoEntry): Result<RepoEntry> = fetchAndRegisterRepo(repo.indexUrl)
 
     fun removeRepo(repo: RepoEntry) {
-        prefs.removeCachedRepoIndex(repo.id)
+        runCatching { repoCacheFile(repo.id).delete() }
+        prefs.removeLegacyCachedRepoIndex(repo.id)
         prefs.saveRepos(prefs.getRepos().filterNot { it.id == repo.id })
     }
 
-    suspend fun loadCatalogFromAllRepos(forceRefresh: Boolean = false): List<RepoExtensionItem> =
+    suspend fun loadCatalogFromAllRepos(forceRefresh: Boolean = false): CatalogLoadResult =
         withContext(Dispatchers.IO) {
             val repos = prefs.getRepos()
             val all = mutableListOf<RepoExtensionItem>()
-            for (repo in repos) {
-                val raw = if (!forceRefresh) {
-                    prefs.getCachedRepoIndexRaw(repo.id)
-                } else null
+            var totalSkippedAnime = 0
 
-                val jsonText = raw ?: runCatching {
-                    val fresh = app.get(repo.indexUrl).text.trim()
-                    prefs.cacheRepoIndexRaw(repo.id, fresh)
-                    fresh
+            for (repo in repos) {
+                val cached = if (!forceRefresh) readRepoCache(repo.id) else null
+                val jsonText = cached ?: runCatching {
+                    val req = Request.Builder()
+                        .url(repo.indexUrl)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "MangaCloud/1.0")
+                        .build()
+                    app.baseClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        val fresh = resp.body?.string()?.trim().orEmpty()
+                        if (fresh.isNotBlank()) {
+                            writeRepoCache(repo.id, fresh)
+                            fresh
+                        } else null
+                    }
                 }.getOrNull() ?: continue
 
                 runCatching {
-                    val arr = JSONArray(jsonText)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val pkg = obj.optString("pkg")
-                        val apk = obj.optString("apk")
-                        if (pkg.contains(".animeextension.")) continue
-                        val sourcesArr = obj.optJSONArray("sources") ?: JSONArray()
-                        val sources = buildList {
-                            for (s in 0 until sourcesArr.length()) {
-                                add(RepoSourceMeta.fromJson(sourcesArr.getJSONObject(s)))
-                            }
-                        }
-                        all.add(
-                            RepoExtensionItem(
-                                name = obj.optString("name", pkg),
-                                pkg = pkg,
-                                apk = apk,
-                                lang = obj.optString("lang", "en"),
-                                code = obj.optInt("code", 1),
-                                version = obj.optString("version", "1.0"),
-                                nsfw = obj.optInt("nsfw", 0),
-                                repoBaseUrl = repo.baseUrl(),
-                                sources = sources
-                            )
-                        )
-                    }
+                    val parsed = parseRepoIndexJson(jsonText, repo.baseUrl())
+                    all.addAll(parsed.items)
+                    totalSkippedAnime += parsed.skippedAnimeCount
                 }
             }
-            all.distinctBy { "${it.pkg}:${it.code}" }.sortedBy { it.displayName.lowercase() }
+
+            val deduped = all
+                .distinctBy { "${it.pkg}:${it.code}" }
+                .sortedBy { it.displayName.lowercase() }
+
+            CatalogLoadResult(items = deduped, skippedAnimeCount = totalSkippedAnime)
         }
+
+    /**
+     * Parses:
+     * 1. Classic Tachiyomi/Aniyomi JSONArray: [ { name, pkg, apk, lang, code, version, nsfw, sources: [...] } ]
+     * 2. Modern Mihon/Keiyoushi v2 JSONObject: { name, extensionList: { extensions: [ { name, packageName, resources: { apkUrl, iconUrl }, versionCode, versionName, contentWarning, sources: [ { id, name, language, homeUrl } ] } ] } }
+     * 3. Wrapper JSONObject: { extensions: [...] } or { items: [...] } or { plugins: [...] }
+     */
+    private fun parseRepoIndexJson(rawJson: String, repoBaseUrl: String): ParsedRepoIndex {
+        val trimmed = rawJson.trim().removePrefix("\uFEFF")
+        var repoName: String? = null
+        val extArray: JSONArray = when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("{") -> {
+                val root = JSONObject(trimmed)
+                repoName = cleanStr(root, "name").ifBlank { null }
+                root.optJSONObject("extensionList")?.optJSONArray("extensions")
+                    ?: root.optJSONArray("extensions")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("plugins")
+                    ?: error("Unsupported repo JSON format (no extensions array found)")
+            }
+            else -> error("Invalid JSON response (expected '[' or '{')")
+        }
+
+        val items = mutableListOf<RepoExtensionItem>()
+        var skippedAnime = 0
+
+        for (i in 0 until extArray.length()) {
+            runCatching {
+                val obj = extArray.optJSONObject(i) ?: return@runCatching
+                val pkg = cleanStr(obj, "pkg").ifBlank { cleanStr(obj, "packageName") }
+                if (pkg.isBlank()) return@runCatching
+
+                if (pkg.contains(".animeextension.", ignoreCase = true)) {
+                    skippedAnime++
+                    return@runCatching
+                }
+
+                val resourcesObj = obj.optJSONObject("resources")
+                val directApkUrl = resourcesObj?.let { cleanStr(it, "apkUrl") }.orEmpty()
+                val directIconUrl = resourcesObj?.let { cleanStr(it, "iconUrl") }.orEmpty()
+
+                val apk = cleanStr(obj, "apk").ifBlank {
+                    directApkUrl.substringAfterLast("/")
+                }
+                if (apk.isBlank() && directApkUrl.isBlank()) return@runCatching
+
+                val sourcesArr = obj.optJSONArray("sources") ?: JSONArray()
+                val sources = buildList {
+                    for (s in 0 until sourcesArr.length()) {
+                        val sObj = sourcesArr.optJSONObject(s) ?: continue
+                        add(RepoSourceMeta.fromJson(sObj))
+                    }
+                }
+
+                val lang = cleanStr(obj, "lang")
+                    .ifBlank { cleanStr(obj, "language") }
+                    .ifBlank {
+                        val distinctLangs = sources.map { it.lang }.filter { it.isNotBlank() }.distinct()
+                        when {
+                            distinctLangs.isEmpty() -> "all"
+                            distinctLangs.size == 1 -> distinctLangs.first()
+                            else -> "all"
+                        }
+                    }
+
+                val code = cleanStr(obj, "versionCode").toIntOrNull()
+                    ?: obj.optInt("code", obj.optInt("versionCode", 1))
+
+                val version = cleanStr(obj, "version")
+                    .ifBlank { cleanStr(obj, "versionName") }
+                    .ifBlank { "1.0" }
+
+                val contentWarning = cleanStr(obj, "contentWarning").uppercase()
+                val nsfw = when {
+                    obj.has("nsfw") -> obj.optInt("nsfw", 0)
+                    contentWarning.contains("NSFW") || contentWarning.contains("MIXED") -> 1
+                    else -> 0
+                }
+
+                val name = cleanStr(obj, "name").ifBlank {
+                    sources.firstOrNull()?.name?.ifBlank { null } ?: pkg
+                }
+
+                items.add(
+                    RepoExtensionItem(
+                        name = name,
+                        pkg = pkg,
+                        apk = apk,
+                        lang = lang,
+                        code = code,
+                        version = version,
+                        nsfw = nsfw,
+                        repoBaseUrl = repoBaseUrl,
+                        sources = sources,
+                        directApkUrl = directApkUrl,
+                        directIconUrl = directIconUrl
+                    )
+                )
+            }
+        }
+
+        return ParsedRepoIndex(repoName = repoName, items = items, skippedAnimeCount = skippedAnime)
+    }
+
+    private fun cleanStr(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        val v = obj.optString(key, "").trim()
+        return if (v.equals("null", ignoreCase = true)) "" else v
+    }
 
     suspend fun downloadAndInstallExtension(
         item: RepoExtensionItem,
@@ -640,11 +796,25 @@ class AniyomiBridge(
         }.distinctBy { it.url }
     }
 
-    private fun normalizeRepoIndexUrl(input: String): String {
+    private fun buildRepoCandidateUrls(input: String): List<String> {
         val trimmed = input.trim()
         return when {
-            trimmed.endsWith(".json", ignoreCase = true) -> trimmed
-            else -> "${trimmed.trimEnd('/')}/index.min.json"
+            trimmed.endsWith(".json", ignoreCase = true) -> listOf(trimmed)
+            else -> {
+                val base = trimmed.trimEnd('/')
+                listOf("$base/index.json", "$base/index.min.json")
+            }
+        }
+    }
+
+    private fun deriveBaseUrl(indexUrl: String): String {
+        val trimmed = indexUrl.trimEnd('/')
+        return when {
+            trimmed.endsWith("/index.min.json", ignoreCase = true) ->
+                trimmed.dropLast("/index.min.json".length)
+            trimmed.endsWith("/index.json", ignoreCase = true) ->
+                trimmed.dropLast("/index.json".length)
+            else -> trimmed
         }
     }
 

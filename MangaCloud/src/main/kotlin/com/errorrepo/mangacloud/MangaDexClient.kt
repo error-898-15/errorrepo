@@ -11,15 +11,11 @@ class MangaDexClient(private val prefs: PrefsStore) {
 
     companion object {
         private const val API_BASE = "https://api.mangadex.org"
-        private const val UPLOADS_BASE = "https://uploads.mangadex.org"
+        // Served via WordPress Photon CDN so CloudStream's default Coil/Glide browser User-Agent
+        // always gets HTTP 200 JPEG (bypasses uploads.mangadex.org bot challenge & ISP blocks).
+        private const val COVER_CDN_BASE = "https://i0.wp.com/uploads.mangadex.org/covers"
         const val MD_USER_AGENT =
             "MangaCloud/1.0 (https://github.com/error-898-15/errorrepo)"
-
-        // Overrides CloudStream's default browser User-Agent so uploads.mangadex.org
-        // serves cover images directly instead of redirecting to the bot challenge page.
-        val COVER_HEADERS: Map<String, String> = mapOf(
-            "User-Agent" to MD_USER_AGENT
-        )
 
         private val UUID_REGEX = Regex(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -47,6 +43,7 @@ class MangaDexClient(private val prefs: PrefsStore) {
         orderField: String,
         query: String? = null
     ): String {
+        val cfg = prefs.getReaderConfig()
         val builder = Uri.parse("$API_BASE/manga").buildUpon()
             .appendQueryParameter("limit", limit.toString())
             .appendQueryParameter("offset", offset.toString())
@@ -54,7 +51,7 @@ class MangaDexClient(private val prefs: PrefsStore) {
             .appendQueryParameter("contentRating[]", "safe")
             .appendQueryParameter("contentRating[]", "suggestive")
 
-        if (prefs.getReaderConfig().includeNsfw) {
+        if (cfg.includeNsfw) {
             builder.appendQueryParameter("contentRating[]", "erotica")
             builder.appendQueryParameter("contentRating[]", "pornographic")
         }
@@ -65,6 +62,9 @@ class MangaDexClient(private val prefs: PrefsStore) {
         } else {
             builder.appendQueryParameter("order[$orderField]", "desc")
             builder.appendQueryParameter("hasAvailableChapters", "true")
+            if (cfg.mangadexLang != "all" && cfg.mangadexLang.isNotBlank()) {
+                builder.appendQueryParameter("availableTranslatedLanguage[]", cfg.mangadexLang)
+            }
         }
         return builder.build().toString()
     }
@@ -92,13 +92,13 @@ class MangaDexClient(private val prefs: PrefsStore) {
 
         return buildList {
             for (i in 0 until data.length()) {
-                val item = data.getJSONObject(i)
-                val id = item.optString("id")
+                val item = data.optJSONObject(i) ?: continue
+                val id = optCleanString(item, "id")
                 if (id.isBlank()) continue
                 val attrs = item.optJSONObject("attributes") ?: continue
                 val title = extractLocalizedTitle(attrs)
                 val coverFile = extractCoverFileName(item)
-                val poster = coverFile?.let { "$UPLOADS_BASE/covers/$id/$it.256.jpg" }
+                val poster = coverFile?.let { "$COVER_CDN_BASE/$id/$it.256.jpg" }
                 add(
                     MangaItem(
                         title = title,
@@ -106,7 +106,7 @@ class MangaDexClient(private val prefs: PrefsStore) {
                         posterUrl = poster,
                         sourceKey = MangaCloudConstants.SOURCE_KEY_MANGADEX,
                         sourceName = "MangaDex",
-                        posterHeaders = COVER_HEADERS
+                        posterHeaders = null
                     )
                 )
             }
@@ -126,20 +126,24 @@ class MangaDexClient(private val prefs: PrefsStore) {
         val attrs = data.getJSONObject("attributes")
         val title = extractLocalizedTitle(attrs)
         val descObj = attrs.optJSONObject("description")
-        val description = descObj?.optString("en")?.takeIf { it.isNotBlank() }
-            ?: descObj?.keys()?.asSequence()?.firstOrNull()?.let { descObj.optString(it) }
+        val description = descObj?.let { obj ->
+            optCleanString(obj, "en").takeIf { it.isNotBlank() }
+                ?: obj.keys().asSequence().firstNotNullOfOrNull { k ->
+                    optCleanString(obj, k).takeIf { it.isNotBlank() }
+                }
+        }
 
         val coverFile = extractCoverFileName(data)
-        val posterUrl = coverFile?.let { "$UPLOADS_BASE/covers/$mangaId/$it.512.jpg" }
+        val posterUrl = coverFile?.let { "$COVER_CDN_BASE/$mangaId/$it.512.jpg" }
 
         val genres = buildList {
             val tags = attrs.optJSONArray("tags")
             if (tags != null) {
                 for (i in 0 until tags.length()) {
-                    val tagName = tags.getJSONObject(i)
-                        .optJSONObject("attributes")
+                    val nameObj = tags.optJSONObject(i)
+                        ?.optJSONObject("attributes")
                         ?.optJSONObject("name")
-                        ?.optString("en")
+                    val tagName = nameObj?.let { optCleanString(it, "en") }
                     if (!tagName.isNullOrBlank()) add(tagName)
                 }
             }
@@ -147,9 +151,17 @@ class MangaDexClient(private val prefs: PrefsStore) {
 
         val author = extractRelationshipName(data, "author")
             ?: extractRelationshipName(data, "artist")
-        val status = attrs.optString("status", "")
+        val status = optCleanString(attrs, "status")
 
-        val chapters = fetchAllChapters(mangaId)
+        val cfg = prefs.getReaderConfig()
+        val preferredLang = cfg.mangadexLang
+        var chapters = fetchAllChapters(mangaId, langFilter = preferredLang, showLangTag = (preferredLang == "all"))
+        // Automatic fallback to all available languages if preferred language has 0 hosted chapters
+        // (e.g. DMCA'd or external-only English chapters on MangaDex like One Punch-Man / Solo Leveling)
+        if (chapters.isEmpty() && preferredLang != "all" && preferredLang.isNotBlank()) {
+            chapters = fetchAllChapters(mangaId, langFilter = "all", showLangTag = true)
+        }
+
         return MangaDetails(
             title = title,
             url = "https://mangadex.org/title/$mangaId",
@@ -159,25 +171,29 @@ class MangaDexClient(private val prefs: PrefsStore) {
             status = status,
             genres = genres,
             chapters = chapters,
-            posterHeaders = COVER_HEADERS
+            posterHeaders = null
         )
     }
 
-    private suspend fun fetchAllChapters(mangaId: String): List<MangaChapter> {
+    private suspend fun fetchAllChapters(
+        mangaId: String,
+        langFilter: String,
+        showLangTag: Boolean
+    ): List<MangaChapter> {
         val cfg = prefs.getReaderConfig()
-        val lang = cfg.mangadexLang
         val collected = mutableListOf<MangaChapter>()
         var offset = 0
         val limit = 100
         var total = Int.MAX_VALUE
 
-        while (offset < total && offset < 5000) {
+        while (offset < total && offset < 3000) {
             val builder = Uri.parse("$API_BASE/manga/$mangaId/feed").buildUpon()
                 .appendQueryParameter("limit", limit.toString())
                 .appendQueryParameter("offset", offset.toString())
                 .appendQueryParameter("order[volume]", "asc")
                 .appendQueryParameter("order[chapter]", "asc")
-                .appendQueryParameter("includes[]", "scanlation_group")
+                .appendQueryParameter("includeExternalUrl", "0")
+                .appendQueryParameter("includeEmptyPages", "0")
                 .appendQueryParameter("contentRating[]", "safe")
                 .appendQueryParameter("contentRating[]", "suggestive")
 
@@ -185,8 +201,8 @@ class MangaDexClient(private val prefs: PrefsStore) {
                 builder.appendQueryParameter("contentRating[]", "erotica")
                 builder.appendQueryParameter("contentRating[]", "pornographic")
             }
-            if (lang != "all" && lang.isNotBlank()) {
-                builder.appendQueryParameter("translatedLanguage[]", lang)
+            if (langFilter != "all" && langFilter.isNotBlank()) {
+                builder.appendQueryParameter("translatedLanguage[]", langFilter)
             }
 
             val json = httpGetJson(builder.build().toString())
@@ -195,17 +211,23 @@ class MangaDexClient(private val prefs: PrefsStore) {
             if (arr.length() == 0) break
 
             for (i in 0 until arr.length()) {
-                val ch = arr.getJSONObject(i)
-                val chId = ch.optString("id")
+                val ch = arr.optJSONObject(i) ?: continue
+                val chId = optCleanString(ch, "id")
+                if (chId.isBlank()) continue
                 val attrs = ch.optJSONObject("attributes") ?: continue
-                val externalUrl = attrs.optString("externalUrl", "")
-                val pagesCount = attrs.optInt("pages", 0)
-                if (externalUrl.isNotBlank() && pagesCount == 0) continue
 
-                val vol = attrs.optString("volume", "")
-                val chNumStr = attrs.optString("chapter", "")
-                val chTitle = attrs.optString("title", "")
+                if (attrs.optBoolean("isUnavailable", false)) continue
+                val externalUrl = optCleanString(attrs, "externalUrl")
+                val pagesCount = attrs.optInt("pages", 0)
+                if (pagesCount <= 0 || externalUrl.isNotBlank()) continue
+
+                val vol = optCleanString(attrs, "volume")
+                val chNumStr = optCleanString(attrs, "chapter")
+                val chTitle = optCleanString(attrs, "title")
+                val chLang = optCleanString(attrs, "translatedLanguage").uppercase()
+
                 val label = buildString {
+                    if (showLangTag && chLang.isNotBlank()) append("[$chLang] ")
                     if (vol.isNotBlank()) append("Vol.$vol ")
                     if (chNumStr.isNotBlank()) append("Ch.$chNumStr") else append("Oneshot")
                     if (chTitle.isNotBlank()) append(" — $chTitle")
@@ -227,9 +249,9 @@ class MangaDexClient(private val prefs: PrefsStore) {
     suspend fun getChapterPages(chapterUrl: String): List<MangaPageItem> {
         val chapterId = chapterUrl.removePrefix("mangadex://chapter/").substringAfterLast("/")
         val root = httpGetJson("$API_BASE/at-home/server/$chapterId")
-        val baseUrl = root.optString("baseUrl")
+        val baseUrl = optCleanString(root, "baseUrl").trimEnd('/')
         val chapterObj = root.getJSONObject("chapter")
-        val hash = chapterObj.optString("hash")
+        val hash = optCleanString(chapterObj, "hash")
         val useSaver = prefs.getReaderConfig().dataSaverEnabled
         val arrayKey = if (useSaver) "dataSaver" else "data"
         val qualityPath = if (useSaver) "data-saver" else "data"
@@ -241,7 +263,8 @@ class MangaDexClient(private val prefs: PrefsStore) {
         val headers = mapOf("User-Agent" to MD_USER_AGENT)
         return buildList {
             for (i in 0 until pagesArr.length()) {
-                val fileName = pagesArr.getString(i)
+                val fileName = pagesArr.optString(i, "").trim()
+                if (fileName.isBlank()) continue
                 add(
                     MangaPageItem(
                         index = i,
@@ -266,20 +289,20 @@ class MangaDexClient(private val prefs: PrefsStore) {
     private fun extractLocalizedTitle(attrs: JSONObject): String {
         val titleObj = attrs.optJSONObject("title")
         if (titleObj != null) {
-            val en = titleObj.optString("en")
+            val en = optCleanString(titleObj, "en")
             if (en.isNotBlank()) return en
-            val jaRo = titleObj.optString("ja-ro")
+            val jaRo = optCleanString(titleObj, "ja-ro")
             if (jaRo.isNotBlank()) return jaRo
             titleObj.keys().asSequence().firstOrNull()?.let { k ->
-                val v = titleObj.optString(k)
+                val v = optCleanString(titleObj, k)
                 if (v.isNotBlank()) return v
             }
         }
         val altArr = attrs.optJSONArray("altTitles")
         if (altArr != null) {
             for (i in 0 until altArr.length()) {
-                val obj = altArr.getJSONObject(i)
-                val enAlt = obj.optString("en")
+                val obj = altArr.optJSONObject(i) ?: continue
+                val enAlt = optCleanString(obj, "en")
                 if (enAlt.isNotBlank()) return enAlt
             }
         }
@@ -289,9 +312,9 @@ class MangaDexClient(private val prefs: PrefsStore) {
     private fun extractCoverFileName(dataObj: JSONObject): String? {
         val rels = dataObj.optJSONArray("relationships") ?: return null
         for (i in 0 until rels.length()) {
-            val rel = rels.getJSONObject(i)
-            if (rel.optString("type") == "cover_art") {
-                val fileName = rel.optJSONObject("attributes")?.optString("fileName")
+            val rel = rels.optJSONObject(i) ?: continue
+            if (optCleanString(rel, "type") == "cover_art") {
+                val fileName = rel.optJSONObject("attributes")?.let { optCleanString(it, "fileName") }
                 if (!fileName.isNullOrBlank()) return fileName
             }
         }
@@ -301,12 +324,18 @@ class MangaDexClient(private val prefs: PrefsStore) {
     private fun extractRelationshipName(dataObj: JSONObject, type: String): String? {
         val rels = dataObj.optJSONArray("relationships") ?: return null
         for (i in 0 until rels.length()) {
-            val rel = rels.getJSONObject(i)
-            if (rel.optString("type") == type) {
-                val name = rel.optJSONObject("attributes")?.optString("name")
+            val rel = rels.optJSONObject(i) ?: continue
+            if (optCleanString(rel, "type") == type) {
+                val name = rel.optJSONObject("attributes")?.let { optCleanString(it, "name") }
                 if (!name.isNullOrBlank()) return name
             }
         }
         return null
+    }
+
+    private fun optCleanString(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        val value = obj.optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
     }
 }
