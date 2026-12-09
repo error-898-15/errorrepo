@@ -23,3 +23,9 @@ cloudstream {
     // This plugin uses Android UI (Dialog / WebView / DexClassLoader), so it is NOT cross platform
     isCrossPlatform = false
 }
+
+// kotlinx.coroutines is provided by the CloudStream app at runtime, so compile against it only.
+// (Root build.gradle.kts does not apply the plugin via `plugins {}`, so use add() instead of accessors.)
+dependencies {
+    add("compileOnly", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}
