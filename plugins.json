@@ -199,10 +199,10 @@
     },
     {
         "iconUrl": "https://raw.githubusercontent.com/error-898-15/errorrepo/main/assets/logo.png",
-        "fileHash": "sha256-eb76de85f2e1f9654fa1d2cc5fc976de0d8f3cc6d5e01f507faba610de2a2024",
+        "fileHash": "sha256-733c4695ca24483d8bd33fbf4944f1241ee0d16712352370122aff9361139813",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/error-898-15/errorrepo",
-        "fileSize": 122863,
+        "fileSize": 124532,
         "status": 1,
         "language": "en",
         "authors": [
@@ -212,7 +212,7 @@
             "Anime",
             "Others"
         ],
-        "version": 1,
+        "version": 2,
         "internalName": "MangaCloud",
         "description": "Aniyomi manga repository support, built-in MangaDex, multi-source browsing and an advanced gesture manga reader.",
         "url": "https://raw.githubusercontent.com/error-898-15/errorrepo/builds/MangaCloud.cs3",
