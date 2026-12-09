@@ -398,7 +398,7 @@ class AniyomiBridge(
         extractSMangaList(mangasPage, source)
     }.getOrNull()
 
-    private fun tryDexDetails(source: MangaSourceDescriptor, mangaUrl: String): MangaDetails? = runCatching {
+    private suspend fun tryDexDetails(source: MangaSourceDescriptor, mangaUrl: String): MangaDetails? = runCatching {
         val srcObj = resolveDexSource(source) ?: return null
         val baseUrl = getSourceBaseUrl(srcObj, source.baseUrl)
         val fullUrl = resolveUrl(baseUrl, mangaUrl)
